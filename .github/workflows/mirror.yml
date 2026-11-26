@@ -1,0 +1,55 @@
+# Serves the circulatingintelligence.com site at cfdna.bio.
+# Source of truth: ducog/circulating-intelligence-website (edit there, not here).
+name: Mirror circulatingintelligence.com
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch source site
+        run: |
+          git clone --depth 1 https://github.com/ducog/circulating-intelligence-website.git /tmp/src
+          SRC_SHA=$(git -C /tmp/src rev-parse HEAD)
+          LAST=$(cat .source-sha 2>/dev/null || true)
+          echo "src_sha=$SRC_SHA" >> "$GITHUB_ENV"
+          if [ "$SRC_SHA" != "$LAST" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "changed=true" >> "$GITHUB_ENV"
+          fi
+      - name: Record synced commit (also keeps the schedule alive)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "$src_sha" > .source-sha
+          git add .source-sha
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync source ${src_sha::7}"
+            git push
+          elif [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $((45*86400)) ]; then
+            # GitHub disables scheduled workflows after 60 days without repo activity.
+            git commit --allow-empty -m "Keepalive"
+            git push
+          fi
+      - name: Build site
+        if: env.changed == 'true'
+        run: |
+          rm -rf /tmp/src/.git
+          echo "cfdna.bio" > /tmp/src/CNAME
+      - if: env.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: /tmp/src
+      - if: env.changed == 'true'
+        uses: actions/deploy-pages@v4
